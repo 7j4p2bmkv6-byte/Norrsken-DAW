@@ -1,5 +1,5 @@
 #pragma once
-// Norrsken 1.1: piano roll + drum step editor (rows follow the loaded drum instrument)
+// Norrsken: piano roll + drum step editor
 #include "Theme.h"
 #include "ToolBar.h"
 
@@ -74,16 +74,10 @@ private:
 };
 
 //==============================================================================
-// Drum step sequencer: 16 steps per bar, one row per drum sound.
-// Rows come from the instrument's own note names when it provides them,
-// otherwise from the General MIDI drum map, always including notes used in the clip.
-//==============================================================================
 class StepGrid : public juce::Component
 {
 public:
-    enum RowView { viewKit = 0, viewUsed, viewAllGm };
-
-    StepGrid() = default;
+    StepGrid();
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -91,9 +85,6 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
 
     int numBars() const;
-    bool refreshLanes (bool force = false);     // true if the rows changed
-    int  numLanes() const { return (int) lanes.size(); }
-    juce::String sourceDescription() const;
 
     void selectAll();
     void deselectAll();
@@ -107,23 +98,14 @@ public:
     te::Edit* edit = nullptr;
     te::EditItemID clipID;
     int page = 0;
-    int rowView = viewKit;
-    float rowHeight = 24.0f;
     EditTool tool = EditTool::draw;
     std::function<void()> onPageChanged;
-    std::function<void()> onLanesChanged;
 
-    struct Lane { juce::String name; int note; bool used; };
+    struct Lane { juce::String name; int note; };
+    std::vector<Lane> lanes;
 
 private:
-    static constexpr int labelWidth = 150;
-    std::vector<Lane> lanes;
-    std::set<int> extraNotes, hiddenNotes;
-    std::map<int, juce::String> pluginNames;
-    juce::String namesSource;            // instrument the names came from
-    void* namesFor = nullptr;            // plug-in the names were read from
-    juce::String laneSignature;
-
+    static constexpr int labelWidth = 130;
     int lastRow = -1, lastStep = -1;
     bool paintAdds = true;
 
@@ -136,11 +118,10 @@ private:
     void setStep (int row, int step, bool on, bool accent);
     bool cellAt (juce::Point<int>, int& row, int& step) const;
     juce::Rectangle<float> cellBounds (int row, int step) const;
-    float rowH() const { return rowHeight; }
+    float rowH() const;
     void showLaneMenu (int row);
     void fillRow (int row, int every);
     void clearRow (int row);
-    void readPluginNames();
     double stepBeat (int step) const { return page * 4.0 + step * 0.25; }
 };
 
@@ -169,7 +150,7 @@ private:
     bool stepMode = false;
     float hZoom = 1.0f;
 
-    juce::TextButton pianoTab { "Piano roll" }, stepTab { "Drums" },
+    juce::TextButton pianoTab { "Piano roll" }, stepTab { "Step" },
                      prevBar { "<" }, nextBar { ">" };
 
     ToolBar toolBar { noteTools() };
@@ -178,9 +159,9 @@ private:
                      deleteButton { "Delete" }, dupButton { "Duplicate" }, quantizeButton { "Quantize" },
                      selectAllButton { "All" };
 
-    juce::ComboBox   snapBox, rowViewBox;
+    juce::ComboBox   snapBox;
     juce::Label      clipLabel, barLabel, hintLabel;
-    juce::Viewport   pianoView, stepView;
+    juce::Viewport   pianoView;
     NoteGrid         noteGrid;
     StepGrid         stepGrid;
 
@@ -188,5 +169,4 @@ private:
     void setTool (EditTool);
     void updateLabels();
     void zoom (bool in, float atX);
-    void layoutStepGrid();
 };
