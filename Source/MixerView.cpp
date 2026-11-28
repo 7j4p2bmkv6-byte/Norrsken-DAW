@@ -769,9 +769,9 @@ void MixerStrip::resized()
 }
 
 //==============================================================================
-// MixerPanel
+// MixerView
 //==============================================================================
-MixerPanel::MixerPanel()
+MixerView::MixerView()
 {
     viewport.setViewedComponent (&content, false);
     viewport.setScrollBarsShown (false, true);
@@ -804,42 +804,30 @@ MixerPanel::MixerPanel()
     addSendButton.setTooltip ("Add a send effect (reverb, delay ...) - every channel gets a send knob for it");
     addSendButton.onClick = [this] { if (edit != nullptr) fx::showAddSendMenu (*edit, &addSendButton, {}); };
     addAndMakeVisible (addSendButton);
-
-    styleSmall (detachButton, colours::accent);
-    detachButton.setTooltip ("Open the mixer in its own window (e.g. on a second screen) - or dock it back");
-    detachButton.onClick = [this] { if (onDetachToggle) onDetachToggle(); };
-    addAndMakeVisible (detachButton);
 }
 
-MixerPanel::~MixerPanel()
+MixerView::~MixerView()
 {
     strips.clear();
 }
 
-void MixerPanel::setDetached (bool d)
-{
-    detachButton.setButtonText (d ? "DOCK" : "WINDOW");
-    detachButton.setTooltip (d ? "Put the mixer back into the main window" : "Open the mixer in its own window (e.g. on a second screen)");
-}
-
-void MixerPanel::setEdit (te::Edit* e)
+void MixerView::setEdit (te::Edit* e)
 {
     strips.clear();
     edit = e;
     rebuild();
 }
 
-juce::String MixerPanel::makeTrackSignature()
+juce::String MixerView::makeTrackSignature()
 {
     juce::String s;
     if (edit != nullptr)
         for (auto* t : te::getAudioTracks (*edit))
-            s << t->itemID.toString() << (isLdawBus (*t) ? "b" : "") << returnBusOf (*t)
-              << t->state.getProperty (colourProp).toString() << ",";
+            s << t->itemID.toString() << (isLdawBus (*t) ? "b" : "") << returnBusOf (*t) << ",";
     return s;
 }
 
-void MixerPanel::setSelectedChannel (te::EditItemID id, bool master)
+void MixerView::setSelectedChannel (te::EditItemID id, bool master)
 {
     selectedID = id;
     masterSelected = master;
@@ -848,7 +836,7 @@ void MixerPanel::setSelectedChannel (te::EditItemID id, bool master)
                                : (s->track != nullptr && s->track->itemID == id));
 }
 
-void MixerPanel::rebuild()
+void MixerView::rebuild()
 {
     strips.clear();
     trackSignature = makeTrackSignature();
@@ -889,7 +877,7 @@ void MixerPanel::rebuild()
     resized();
 }
 
-void MixerPanel::tick()
+void MixerView::tick()
 {
     if (! isShowing()) return;
 
@@ -900,7 +888,7 @@ void MixerPanel::tick()
         s->tick();
 }
 
-void MixerPanel::paint (juce::Graphics& g)
+void MixerView::paint (juce::Graphics& g)
 {
     g.fillAll (colours::background);
 
@@ -912,7 +900,7 @@ void MixerPanel::paint (juce::Graphics& g)
     g.drawText ("SHOW", side.removeFromTop (22), juce::Justification::centred);
 }
 
-void MixerPanel::resized()
+void MixerView::resized()
 {
     auto r = getLocalBounds();
     auto side = r.removeFromLeft (sideWidth).reduced (6, 4);
@@ -922,8 +910,6 @@ void MixerPanel::resized()
     side.removeFromTop (12);
     addBusButton.setBounds (side.removeFromTop (26).reduced (0, 2));
     addSendButton.setBounds (side.removeFromTop (26).reduced (0, 2));
-    side.removeFromTop (12);
-    detachButton.setBounds (side.removeFromTop (26).reduced (0, 2));
 
     viewport.setBounds (r);
 
@@ -956,120 +942,4 @@ void MixerPanel::resized()
     }
 
     content.setSize (juce::jmax (x + 2, viewport.getMaximumVisibleWidth()), avail);
-}
-
-//==============================================================================
-// MixerView (docked) + its separate window
-//==============================================================================
-class MixerView::MixerWindow : public juce::DocumentWindow
-{
-public:
-    MixerWindow (MixerPanel& p, std::function<void()> onClose)
-        : juce::DocumentWindow ("Norrsken - Mixer", colours::background, juce::DocumentWindow::allButtons, true),
-          closeCallback (std::move (onClose))
-    {
-        setUsingNativeTitleBar (true);
-        setContentNonOwned (&p, false);
-        setResizable (true, false);
-        setResizeLimits (500, 320, 8000, 3000);
-    }
-
-    ~MixerWindow() override { clearContentComponent(); }
-
-    void closeButtonPressed() override
-    {
-        // dock back asynchronously (we are deleted by the owner)
-        juce::MessageManager::callAsync ([cb = closeCallback] { if (cb) cb(); });
-    }
-
-private:
-    std::function<void()> closeCallback;
-};
-
-MixerView::MixerView()
-{
-    panel.onChannelSelected = [this] (te::AudioTrack* t, bool master) { if (onChannelSelected) onChannelSelected (t, master); };
-    panel.onDetachToggle = [this]
-    {
-        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MixerView> (this)]
-        {
-            if (safe != nullptr) safe->setDetached (! safe->isDetached());
-        });
-    };
-    addAndMakeVisible (panel);
-
-    dockButton.setColour (juce::TextButton::buttonColourId, colours::panelLight);
-    dockButton.onClick = [this] { setDetached (false); };
-    addChildComponent (dockButton);
-}
-
-MixerView::~MixerView()
-{
-    stopTimer();
-    window = nullptr;
-}
-
-void MixerView::setDetached (bool detach)
-{
-    if (detach == isDetached()) return;
-
-    if (detach)
-    {
-        removeChildComponent (&panel);
-
-        juce::Component::SafePointer<MixerView> safe (this);
-        window = std::make_unique<MixerWindow> (panel, [safe] { if (safe != nullptr) safe->setDetached (false); });
-
-        auto bounds = lastWindowBounds;
-        if (bounds.isEmpty())
-        {
-            auto screen = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea;
-            bounds = screen.withSizeKeepingCentre (juce::jmin (1400, screen.getWidth() - 80), juce::jmin (720, screen.getHeight() - 120));
-        }
-        window->setBounds (bounds);
-        window->setVisible (true);
-        window->toFront (true);
-
-        panel.setDetached (true);
-        dockButton.setVisible (true);
-        startTimerHz (15);
-    }
-    else
-    {
-        stopTimer();
-        if (window != nullptr)
-        {
-            lastWindowBounds = window->getBounds();
-            window->clearContentComponent();
-            window = nullptr;
-        }
-        addAndMakeVisible (panel);
-        panel.setDetached (false);
-        dockButton.setVisible (false);
-        resized();
-    }
-    repaint();
-}
-
-void MixerView::timerCallback()
-{
-    panel.tick();
-}
-
-void MixerView::paint (juce::Graphics& g)
-{
-    g.fillAll (colours::background);
-    if (isDetached())
-    {
-        g.setColour (colours::dimText);
-        g.setFont (juce::Font (juce::FontOptions (13.0f)));
-        g.drawText ("The mixer is open in its own window.", getLocalBounds().withTrimmedBottom (60), juce::Justification::centred);
-    }
-}
-
-void MixerView::resized()
-{
-    if (! isDetached())
-        panel.setBounds (getLocalBounds());
-    dockButton.setBounds (getLocalBounds().withSizeKeepingCentre (220, 28).translated (0, 20));
 }
