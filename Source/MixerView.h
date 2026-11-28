@@ -1,5 +1,5 @@
 #pragma once
-// Norrsken mixer: channel strips, buses, send returns, master
+// Norrsken 1.1 mixer: channel strips, buses, send returns, master. Can be detached to its own window.
 #include "Effects.h"
 #include "Tools.h"
 
@@ -126,19 +126,22 @@ private:
 };
 
 //==============================================================================
-class MixerView : public juce::Component
+// The mixer itself (strips + side column). Lives either docked or in its own window.
+//==============================================================================
+class MixerPanel : public juce::Component
 {
 public:
-    MixerView();
-    ~MixerView() override;
+    MixerPanel();
+    ~MixerPanel() override;
 
     void setEdit (te::Edit*);
     void rebuild();
     void tick();
     void setSelectedChannel (te::EditItemID trackOrInvalidForMaster, bool master);
+    void setDetached (bool);
 
-    // track (or nullptr + master = true) chosen in the mixer -> shown in the rack
     std::function<void (te::AudioTrack*, bool master)> onChannelSelected;
+    std::function<void()> onDetachToggle;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -149,7 +152,7 @@ private:
     juce::Component content;
     juce::OwnedArray<MixerStrip> strips;
     juce::String trackSignature;
-    juce::TextButton addBusButton { "+ BUS" }, addSendButton { "+ SEND" };
+    juce::TextButton addBusButton { "+ BUS" }, addSendButton { "+ SEND" }, detachButton { "WINDOW" };
     int numSends = 0;
 
     te::EditItemID selectedID;
@@ -158,4 +161,36 @@ private:
     juce::TextButton sectionButtons[MixerStrip::numSections];
 
     juce::String makeTrackSignature();
+};
+
+//==============================================================================
+// What the main window uses: the docked mixer, or a placeholder while it is in its own window
+//==============================================================================
+class MixerView : public juce::Component,
+                  private juce::Timer
+{
+public:
+    MixerView();
+    ~MixerView() override;
+
+    void setEdit (te::Edit* e)                                { panel.setEdit (e); }
+    void rebuild()                                            { panel.rebuild(); }
+    void tick()                                               { if (window == nullptr) panel.tick(); }
+    void setSelectedChannel (te::EditItemID id, bool master)  { panel.setSelectedChannel (id, master); }
+    bool isDetached() const                                   { return window != nullptr; }
+    void setDetached (bool);
+
+    std::function<void (te::AudioTrack*, bool master)> onChannelSelected;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    class MixerWindow;
+    MixerPanel panel;
+    std::unique_ptr<MixerWindow> window;
+    juce::TextButton dockButton { "Bring the mixer back here" };
+    juce::Rectangle<int> lastWindowBounds;
+
+    void timerCallback() override;
 };
