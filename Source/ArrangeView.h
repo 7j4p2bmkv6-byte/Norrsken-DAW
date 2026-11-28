@@ -1,5 +1,5 @@
 #pragma once
-// Norrsken arrange view
+// Norrsken 1.1 arrange view
 #include "Theme.h"
 #include "AudioTracks.h"
 #include "Tools.h"
@@ -43,7 +43,7 @@ public:
     te::Edit* edit = nullptr;
     int selectedTrack = 0;
     int barsVisible = 16;
-    double viewStart = 0.0;                 // first visible beat (horizontal scroll)
+    double viewStart = 0.0;
     te::EditItemID selectedClip;
     std::vector<ldaw::Lane> lanes;
     EditTool tool = EditTool::select;
@@ -83,6 +83,8 @@ private:
     int sliceLane = -1;
     double sliceBeat = -1.0;
     int dropHighlightY = -1;
+    int dropTrack = -1;          // track a browser drop will go to (-1 = a new track)
+    juce::String dropLabel;
 
     int autoLane = -1, autoPoint = -1;
 
@@ -103,6 +105,7 @@ private:
     void   eraseAt (juce::Point<int>);
     void   paintTo (double beat);
     bool   canPlaceOn (te::Clip&, te::AudioTrack&) const;
+    int    dropTargetFor (const juce::String& description, int y, juce::String& label) const;
 
     int  markerNear (float x) const;
     void showRulerMenu (double beat);

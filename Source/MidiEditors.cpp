@@ -1,5 +1,6 @@
 #include "MidiEditors.h"
 #include "Tools.h"
+#include "Effects.h"
 
 using namespace ldaw;
 
@@ -36,6 +37,49 @@ namespace
     {
         const double unit = raw >= 1.0 ? 1.0 : snap;
         return juce::jmax (unit, std::ceil (raw / unit - 1e-6) * unit);
+    }
+
+    //--------------------------------------------------------------------------
+    // General MIDI drum map (notes 35-81)
+    //--------------------------------------------------------------------------
+    juce::String gmDrumName (int note)
+    {
+        static const char* names[] = {
+            "Acoustic Bass Drum", "Kick", "Rim / Side Stick", "Snare", "Hand Clap", "Snare 2", "Low Floor Tom",
+            "Closed Hi-Hat", "High Floor Tom", "Pedal Hi-Hat", "Low Tom", "Open Hi-Hat", "Low-Mid Tom", "Hi-Mid Tom",
+            "Crash", "High Tom", "Ride", "China", "Ride Bell", "Tambourine", "Splash", "Cowbell", "Crash 2",
+            "Vibraslap", "Ride 2", "Hi Bongo", "Low Bongo", "Mute Hi Conga", "Open Hi Conga", "Low Conga",
+            "High Timbale", "Low Timbale", "High Agogo", "Low Agogo", "Cabasa", "Maracas", "Short Whistle",
+            "Long Whistle", "Short Guiro", "Long Guiro", "Claves", "Hi Wood Block", "Low Wood Block",
+            "Mute Cuica", "Open Cuica", "Mute Triangle", "Open Triangle" };
+        if (note >= 35 && note <= 81) return names[note - 35];
+        return {};
+    }
+
+    // Default kit rows (covers 808 / 909 / most drum machines on GM notes)
+    const int defaultKit[] = { 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 56 };
+
+    juce::String noteLabel (int n) { return juce::MidiMessage::getMidiNoteName (n, true, true, 3); }
+
+    // Only accept real drum names from a plug-in, not just "C1" / "36"
+    bool isRealName (int note, const juce::String& s)
+    {
+        const auto t = s.trim();
+        if (t.isEmpty() || t.containsOnly ("0123456789")) return false;
+        for (int oct : { 3, 4, 5 })
+            for (bool sharps : { true, false })
+                if (t.equalsIgnoreCase (juce::MidiMessage::getMidiNoteName (note, sharps, true, oct))) return false;
+        return true;
+    }
+
+    // Tracktion asks the plug-in for note names when it supports that (works with any engine version)
+    template <typename P>
+    bool pluginNoteName (P& p, int note, juce::String& name)
+    {
+        if constexpr (requires { p.hasNameForMidiNoteNumber (note, 1, name); })
+            return p.hasNameForMidiNoteNumber (note, 1, name);
+        else
+            return false;
     }
 }
 
@@ -653,19 +697,90 @@ void NoteGrid::nudge (int steps)
 //==============================================================================
 // StepGrid
 //==============================================================================
-StepGrid::StepGrid()
-{
-    lanes = { { "Kick",        36 }, { "Rim shot",   37 }, { "Snare",     38 }, { "Clap",      39 },
-              { "Closed hat",  42 }, { "Open hat",   46 }, { "Low tom",   45 }, { "Hi tom",    50 },
-              { "Cowbell",     56 }, { "Cymbal",     49 } };
-}
-
 int StepGrid::numBars() const
 {
     return juce::jmax (1, (int) std::ceil (clipBeats (edit, clip()) / 4.0 - 1e-6));
 }
 
-float StepGrid::rowH() const { return juce::jmax (12.0f, (float) getHeight() / (float) lanes.size()); }
+void StepGrid::readPluginNames()
+{
+    te::Plugin* inst = nullptr;
+    if (auto* c = clip())
+        if (auto* t = dynamic_cast<te::AudioTrack*> (c->getTrack()))
+            inst = fx::getInstrument (t->pluginList);
+
+    if ((void*) inst == namesFor) return;
+
+    namesFor = inst;
+    pluginNames.clear();
+    namesSource.clear();
+    if (inst == nullptr) return;
+
+    for (int n = 0; n < 128; ++n)
+    {
+        juce::String s;
+        if (pluginNoteName (*inst, n, s) && isRealName (n, s))
+            pluginNames[n] = s.trim();
+    }
+    if (! pluginNames.empty())
+        namesSource = inst->getName();
+}
+
+juce::String StepGrid::sourceDescription() const
+{
+    if (rowView == viewAllGm) return "All General MIDI drums";
+    if (rowView == viewUsed)  return "Notes used in this clip";
+    return namesSource.isNotEmpty() ? "Drum names from " + namesSource : "Standard drum kit (General MIDI notes)";
+}
+
+bool StepGrid::refreshLanes (bool force)
+{
+    readPluginNames();
+
+    std::set<int> used;
+    if (auto* c = clip())
+        for (auto* n : c->getSequence().getNotes())
+            used.insert (n->getNoteNumber());
+
+    std::set<int> notes = used;
+    if (rowView == viewKit)
+    {
+        if (! pluginNames.empty()) for (auto& kv : pluginNames) notes.insert (kv.first);
+        else                       for (int n : defaultKit) notes.insert (n);
+    }
+    else if (rowView == viewAllGm)
+    {
+        for (int n = 35; n <= 81; ++n) notes.insert (n);
+    }
+    else if (used.empty())
+    {
+        for (int n : { 36, 38, 42, 46 }) notes.insert (n);
+    }
+
+    for (int n : extraNotes) notes.insert (n);
+    for (int n : hiddenNotes) if (used.count (n) == 0) notes.erase (n);
+
+    juce::String sig;
+    for (int n : notes) sig << n << (used.count (n) ? "u" : "") << ",";
+    sig << namesSource;
+    if (! force && sig == laneSignature) return false;
+    laneSignature = sig;
+
+    lanes.clear();
+    for (int n : notes)
+    {
+        juce::String name;
+        if (auto it = pluginNames.find (n); it != pluginNames.end()) name = it->second;
+        else if (gmDrumName (n).isNotEmpty())                        name = gmDrumName (n);
+        else                                                         name = noteLabel (n);
+        lanes.push_back ({ name, n, used.count (n) > 0 });
+    }
+
+    hasSel = false;
+    if (onLanesChanged) onLanesChanged();
+    repaint();
+    return true;
+}
 
 juce::Rectangle<float> StepGrid::cellBounds (int row, int step) const
 {
@@ -675,15 +790,16 @@ juce::Rectangle<float> StepGrid::cellBounds (int row, int step) const
 
 bool StepGrid::cellAt (juce::Point<int> p, int& row, int& step) const
 {
+    if (lanes.empty()) return false;
     row = juce::jlimit (0, (int) lanes.size() - 1, (int) (p.y / rowH()));
     step = juce::jlimit (0, 15, (int) ((p.x - labelWidth) / ((getWidth() - labelWidth) / 16.0f)));
-    return p.x >= labelWidth && p.y >= 0 && p.y < getHeight();
+    return p.x >= labelWidth && p.y >= 0 && p.y < (int) (lanes.size() * rowH());
 }
 
 te::MidiNote* StepGrid::findStep (int row, int step) const
 {
     auto* c = clip();
-    if (c == nullptr) return nullptr;
+    if (c == nullptr || ! juce::isPositiveAndBelow (row, (int) lanes.size())) return nullptr;
 
     const double b0 = stepBeat (step);
     for (auto* n : c->getSequence().getNotes())
@@ -698,7 +814,7 @@ te::MidiNote* StepGrid::findStep (int row, int step) const
 void StepGrid::setStep (int row, int step, bool on, bool accent)
 {
     auto* c = clip();
-    if (c == nullptr) return;
+    if (c == nullptr || ! juce::isPositiveAndBelow (row, (int) lanes.size())) return;
 
     const double beat = stepBeat (step);
     if (beat >= clipBeats (edit, c)) return;
@@ -723,17 +839,23 @@ void StepGrid::paint (juce::Graphics& g)
     const double ph = playheadInClip (edit, c);
     const int playStep = (ph >= page * 4.0 && ph < page * 4.0 + 4.0) ? (int) ((ph - page * 4.0) / 0.25) : -1;
 
-    g.setFont (juce::Font (juce::FontOptions (13.0f)));
-
     for (int r = 0; r < (int) lanes.size(); ++r)
     {
+        const auto& lane = lanes[(size_t) r];
         const float y = r * rowH();
-        g.setColour (colours::panel);
+        g.setColour (lane.used ? colours::panelLight : colours::panel);
         g.fillRect (0.0f, y + 1.0f, (float) labelWidth - 4.0f, rowH() - 2.0f);
+        if (lane.used)
+        {
+            g.setColour (colours::accent);
+            g.fillRect (0.0f, y + 1.0f, 3.0f, rowH() - 2.0f);
+        }
         g.setColour (colours::text);
-        g.drawText (lanes[(size_t) r].name, 8, (int) y, labelWidth - 50, (int) rowH(), juce::Justification::centredLeft);
+        g.setFont (juce::Font (juce::FontOptions (juce::jmin (13.0f, rowH() * 0.55f))));
+        g.drawText (lane.name, 8, (int) y, labelWidth - 52, (int) rowH(), juce::Justification::centredLeft, true);
         g.setColour (colours::dimText);
-        g.drawText (juce::String (lanes[(size_t) r].note), labelWidth - 44, (int) y, 36, (int) rowH(), juce::Justification::centredRight);
+        g.setFont (juce::Font (juce::FontOptions (10.0f)));
+        g.drawText (noteLabel (lane.note), labelWidth - 46, (int) y, 40, (int) rowH(), juce::Justification::centredRight);
 
         for (int s = 0; s < 16; ++s)
         {
@@ -755,7 +877,7 @@ void StepGrid::paint (juce::Graphics& g)
         }
     }
 
-    if (hasSel)
+    if (hasSel && ! lanes.empty())
     {
         auto a = cellBounds (selRow0, selStep0), b = cellBounds (selRow1, selStep1);
         auto sel = a.getUnion (b).expanded (2.0f);
@@ -765,16 +887,17 @@ void StepGrid::paint (juce::Graphics& g)
         g.drawRect (sel, 1.5f);
     }
 
+    if (! lanes.empty())
     {
         const float x = cellBounds (0, juce::jlimit (0, 15, cursorStep)).getX() - 2.0f;
         g.setColour (colours::selection.withAlpha (0.7f));
-        g.fillRect (x - 1.0f, 0.0f, 2.0f, (float) getHeight());
+        g.fillRect (x - 1.0f, 0.0f, 2.0f, (float) lanes.size() * rowH());
     }
 
     if (c == nullptr)
     {
         g.setColour (colours::dimText);
-        g.drawText ("Double-click a clip on the drum track to program it here.",
+        g.drawText ("Double-click a clip on a drum track to program it here.",
                     getLocalBounds().withTrimmedLeft (labelWidth), juce::Justification::centred);
     }
 }
@@ -871,6 +994,7 @@ void StepGrid::mouseUp (const juce::MouseEvent&)
 
 void StepGrid::selectAll()
 {
+    if (lanes.empty()) return;
     hasSel = true;
     selRow0 = 0; selRow1 = (int) lanes.size() - 1;
     selStep0 = 0; selStep1 = 15;
@@ -905,7 +1029,7 @@ void StepGrid::copySelection()
         if (s < from - 1e-4 || s >= to - 1e-4) continue;
 
         bool inRows = false;
-        for (int r = selRow0; r <= selRow1; ++r)
+        for (int r = selRow0; r <= selRow1 && r < (int) lanes.size(); ++r)
             if (lanes[(size_t) r].note == n->getNoteNumber()) inRows = true;
         if (! inRows) continue;
 
@@ -988,29 +1112,41 @@ void StepGrid::clearRow (int row)
 
 void StepGrid::showLaneMenu (int row)
 {
-    juce::PopupMenu notes;
-    const int current = lanes[(size_t) row].note;
+    const auto lane = lanes[(size_t) row];
+
+    // rows that can be added
+    juce::PopupMenu addGm, addOther;
+    std::set<int> shown;
+    for (auto& l : lanes) shown.insert (l.note);
+    for (int n = 35; n <= 81; ++n)
+        if (! shown.count (n))
+            addGm.addItem (1000 + n, noteLabel (n) + "   " + gmDrumName (n));
     for (int n = 24; n <= 96; ++n)
-        notes.addItem (n + 1, juce::String (n) + "   " + juce::MidiMessage::getMidiNoteName (n, true, true, 3),
-                       true, n == current);
+        if (! shown.count (n) && (n < 35 || n > 81))
+            addOther.addItem (1000 + n, noteLabel (n) + "   (" + juce::String (n) + ")");
 
     juce::PopupMenu m;
-    m.addSectionHeader (lanes[(size_t) row].name + " (this bar)");
+    m.addSectionHeader (lane.name + "  -  note " + juce::String (lane.note) + " (" + noteLabel (lane.note) + "), this bar");
     m.addItem (201, "Fill every step");
     m.addItem (202, "Fill every 2nd step");
     m.addItem (204, "Fill every 4th step");
     m.addItem (208, "Fill every 8th step");
     m.addItem (300, "Clear row");
     m.addSeparator();
-    m.addSubMenu ("Change MIDI note", notes);
+    m.addItem (301, "Hide this row", ! lane.used);
+    m.addSubMenu ("Add a row (General MIDI drums)", addGm);
+    m.addSubMenu ("Add a row (other notes)", addOther);
+    m.addItem (302, "Show hidden rows again", ! hiddenNotes.empty());
 
     m.showMenuAsync (juce::PopupMenu::Options(),
-                     [safe = juce::Component::SafePointer<StepGrid> (this), row] (int r)
+                     [safe = juce::Component::SafePointer<StepGrid> (this), row, note = lane.note] (int r)
     {
         if (safe == nullptr || r == 0) return;
-        if (r >= 1 && r <= 128)      { safe->lanes[(size_t) row].note = r - 1; safe->repaint(); }
-        else if (r > 200 && r < 300) safe->fillRow (row, r - 200);
-        else if (r == 300)           safe->clearRow (row);
+        if (r > 200 && r < 300)  safe->fillRow (row, r - 200);
+        else if (r == 300)       safe->clearRow (row);
+        else if (r == 301)       { safe->hiddenNotes.insert (note); safe->extraNotes.erase (note); safe->refreshLanes (true); }
+        else if (r == 302)       { safe->hiddenNotes.clear(); safe->refreshLanes (true); }
+        else if (r >= 1000)      { safe->extraNotes.insert (r - 1000); safe->hiddenNotes.erase (r - 1000); safe->refreshLanes (true); }
     });
 }
 
@@ -1029,7 +1165,7 @@ MidiEditorPanel::MidiEditorPanel()
     };
 
     style (pianoTab, "Piano roll editor");
-    style (stepTab, "Drum step editor (16 steps per bar)");
+    style (stepTab, "Drum step editor (16 steps per bar, one row per drum sound)");
     style (prevBar, "Previous bar");
     style (nextBar, "Next bar");
 
@@ -1064,7 +1200,8 @@ MidiEditorPanel::MidiEditorPanel()
             });
     };
 
-    stepGrid.onPageChanged = [this] { updateLabels(); };
+    stepGrid.onPageChanged  = [this] { updateLabels(); };
+    stepGrid.onLanesChanged = [this] { layoutStepGrid(); updateLabels(); };
     noteGrid.onZoom = [this] (bool in, float x) { zoom (in, x); };
 
     snapBox.addItem ("Grid 1/4",  4);
@@ -1075,6 +1212,16 @@ MidiEditorPanel::MidiEditorPanel()
     snapBox.onChange = [this] { noteGrid.snap = 4.0 / snapBox.getSelectedId(); noteGrid.repaint(); };
     snapBox.setWantsKeyboardFocus (false);
     addAndMakeVisible (snapBox);
+
+    rowViewBox.addItem ("Rows: drum kit", 1);
+    rowViewBox.addItem ("Rows: used notes only", 2);
+    rowViewBox.addItem ("Rows: all GM drums", 3);
+    rowViewBox.setSelectedId (1, juce::dontSendNotification);
+    rowViewBox.setTooltip ("Which drum rows to show. Drum kit = the instrument's own sound names if it provides them, "
+                           "otherwise the General MIDI drum map. Right-click a row name to add or hide rows.");
+    rowViewBox.onChange = [this] { stepGrid.rowView = rowViewBox.getSelectedId() - 1; stepGrid.refreshLanes (true); };
+    rowViewBox.setWantsKeyboardFocus (false);
+    addAndMakeVisible (rowViewBox);
 
     clipLabel.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
     clipLabel.setColour (juce::Label::textColourId, colours::accent);
@@ -1091,7 +1238,10 @@ MidiEditorPanel::MidiEditorPanel()
     pianoView.setViewedComponent (&noteGrid, false);
     pianoView.setScrollBarsShown (true, true);
     addAndMakeVisible (pianoView);
-    addChildComponent (stepGrid);
+
+    stepView.setViewedComponent (&stepGrid, false);
+    stepView.setScrollBarsShown (true, false);
+    addChildComponent (stepView);
 
     addMouseListener (this, true);
 
@@ -1132,6 +1282,7 @@ void MidiEditorPanel::setClip (te::Edit* e, te::EditItemID id, bool step)
         noteGrid.clipChanged();
         stepGrid.page = 0;
         stepGrid.deselectAll();
+        stepGrid.refreshLanes (true);
         hZoom = 1.0f;
 
         int centre = 66;
@@ -1167,14 +1318,16 @@ void MidiEditorPanel::setMode (bool step)
     pianoTab.setToggleState (! step, juce::dontSendNotification);
     stepTab.setToggleState (step, juce::dontSendNotification);
     pianoView.setVisible (! step);
-    stepGrid.setVisible (step);
+    stepView.setVisible (step);
     snapBox.setVisible (! step);
+    rowViewBox.setVisible (step);
     prevBar.setVisible (step);
     nextBar.setVisible (step);
     barLabel.setVisible (step);
     toolBar.setToolAvailable (EditTool::slice, ! step);
     toolBar.setToolAvailable (EditTool::zoom, ! step);
     if (step && (noteGrid.tool == EditTool::slice || noteGrid.tool == EditTool::zoom)) setTool (EditTool::draw);
+    if (step) stepGrid.refreshLanes (true);
     updateLabels();
     resized();
 }
@@ -1190,20 +1343,28 @@ void MidiEditorPanel::updateLabels()
                       juce::dontSendNotification);
 
     juce::String hint;
-    switch (noteGrid.tool)
+    if (stepMode)
     {
-        case EditTool::select: hint = stepMode ? "Drag over steps to select. Ctrl+C, then the copy brush stamps them anywhere."
-                                               : "Drag a box to select. Drag notes to move, edge = resize, Ctrl-drag = velocity.";
-                               break;
-        case EditTool::draw:   hint = stepMode ? "Click/drag to set steps. Shift = accent. Right-click a drum name for fills."
-                                               : "Click = add note, drag = length. Shift-drag = velocity. Right-click = delete.";
-                               break;
-        case EditTool::paint:  hint = stepMode ? "Copy brush: click a step to stamp the copied steps there."
-                                               : "Copy brush: click a note to pick it up, then click/drag to paint copies.";
-                               break;
-        case EditTool::erase:  hint = "Eraser: click or drag over notes to delete them."; break;
-        case EditTool::slice:  hint = "Scissors: click a note to cut it in two at the grid (Alt = free)."; break;
-        case EditTool::zoom:   hint = "Zoom: click = in, Alt-click = out. Ctrl + wheel also zooms."; break;
+        hint = stepGrid.sourceDescription() + ".  ";
+        switch (noteGrid.tool)
+        {
+            case EditTool::select: hint << "Drag over steps to select, Ctrl+C, then the copy brush stamps them."; break;
+            case EditTool::paint:  hint << "Copy brush: click a step to stamp the copied steps there."; break;
+            case EditTool::erase:  hint << "Eraser: click or drag over steps."; break;
+            default:               hint << "Click/drag = steps, Shift = accent. Right-click a row name to add/hide rows or fill."; break;
+        }
+    }
+    else
+    {
+        switch (noteGrid.tool)
+        {
+            case EditTool::select: hint = "Drag a box to select. Drag notes to move, edge = resize, Ctrl-drag = velocity."; break;
+            case EditTool::draw:   hint = "Click = add note, drag = length. Shift-drag = velocity. Right-click = delete."; break;
+            case EditTool::paint:  hint = "Copy brush: click a note to pick it up, then click/drag to paint copies."; break;
+            case EditTool::erase:  hint = "Eraser: click or drag over notes to delete them."; break;
+            case EditTool::slice:  hint = "Scissors: click a note to cut it in two at the grid (Alt = free)."; break;
+            case EditTool::zoom:   hint = "Zoom: click = in, Alt-click = out. Ctrl + wheel also zooms."; break;
+        }
     }
     hintLabel.setText (hint, juce::dontSendNotification);
 }
@@ -1248,13 +1409,24 @@ void MidiEditorPanel::tick()
 {
     if (! isShowing()) return;
     updateLabels();
-    if (stepMode) stepGrid.repaint();
+    if (stepMode) { stepGrid.refreshLanes(); stepGrid.repaint(); }
     else          noteGrid.repaint();
 }
 
 void MidiEditorPanel::paint (juce::Graphics& g)
 {
     g.fillAll (colours::panel);
+}
+
+void MidiEditorPanel::layoutStepGrid()
+{
+    const int rows = juce::jmax (1, stepGrid.numLanes());
+    const int visibleH = stepView.getHeight();
+    stepGrid.rowHeight = (float) juce::jlimit (20, 34, visibleH / rows);
+    const int contentH = juce::jmax (visibleH, (int) std::ceil (stepGrid.rowHeight * (float) rows));
+    const bool scroll = contentH > visibleH;
+    stepGrid.setSize (juce::jmax (300, stepView.getWidth() - (scroll ? stepView.getScrollBarThickness() : 0)), contentH);
+    stepGrid.repaint();
 }
 
 void MidiEditorPanel::resized()
@@ -1264,7 +1436,7 @@ void MidiEditorPanel::resized()
     auto row = r.removeFromTop (32).reduced (6, 4);
     pianoTab.setBounds (row.removeFromLeft (84));
     row.removeFromLeft (2);
-    stepTab.setBounds (row.removeFromLeft (56));
+    stepTab.setBounds (row.removeFromLeft (60));
     row.removeFromLeft (10);
     toolBar.setBounds (row.removeFromLeft (toolBar.idealWidth (row.getHeight())));
     row.removeFromLeft (10);
@@ -1279,17 +1451,21 @@ void MidiEditorPanel::resized()
         nextBar.setBounds (row.removeFromRight (26));
         barLabel.setBounds (row.removeFromRight (84));
         prevBar.setBounds (row.removeFromRight (26));
+        row.removeFromRight (6);
+        rowViewBox.setBounds (row.removeFromRight (170));
     }
     else
     {
         snapBox.setBounds (row.removeFromRight (100));
     }
     row.removeFromRight (8);
-    clipLabel.setBounds (row.removeFromLeft (juce::jmin (220, row.getWidth() / 2)));
+    clipLabel.setBounds (row.removeFromLeft (juce::jmin (200, row.getWidth() / 3)));
     hintLabel.setBounds (row);
 
     pianoView.setBounds (r);
     const int visible = juce::jmax (200, pianoView.getMaximumVisibleWidth());
     noteGrid.setSize ((int) ((float) visible * hZoom), (int) (128 * NoteGrid::noteHeight));
-    stepGrid.setBounds (r.reduced (6, 4));
+
+    stepView.setBounds (r.reduced (6, 4));
+    layoutStepGrid();
 }
