@@ -1,5 +1,4 @@
 #include "ArrangeView.h"
-#include "Effects.h"
 
 using namespace ldaw;
 
@@ -330,6 +329,7 @@ void ArrangeView::paint (juce::Graphics& g)
         g.drawVerticalLine ((int) beatsToX (beat), (float) rulerHeight, h);
     }
 
+    // ruler
     g.setColour (colours::panelDark);
     g.fillRect (0.0f, 0.0f, w, (float) rulerHeight - 5.0f);
     g.setFont (juce::Font (juce::FontOptions (11.0f)));
@@ -457,30 +457,15 @@ void ArrangeView::paint (juce::Graphics& g)
             g.drawText ("+ copy", ghost.reduced (4.0f), juce::Justification::bottomRight, false);
     }
 
-    // browser drop preview: highlight the target track, or a "new track" bar below the last track
     if (dropHighlightY >= 0)
     {
-        juce::Rectangle<int> target;
-        if (dropTrack >= 0)
-        {
-            const int y = laneYForTrack (dropTrack);
-            target = { 0, y, getWidth(), rowHeight };
-        }
-        else
-        {
-            int bottom = rulerHeight;
-            for (auto& l : lanes) bottom = juce::jmax (bottom, l.y + l.h);
-            target = { 0, bottom, getWidth(), rowHeight };
-        }
+        const int li = laneIndexAt (dropHighlightY);
         g.setColour (colours::accent.withAlpha (0.18f));
-        g.fillRect (target);
-        g.setColour (colours::accent);
-        g.drawRect (target, 2);
-        g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-        g.drawText (dropLabel, target.reduced (10, 0), juce::Justification::centredLeft, true);
+        if (li >= 0) g.fillRect (0, lanes[(size_t) li].y, getWidth(), lanes[(size_t) li].h);
+        else         g.fillRect (0, dropHighlightY - 2, getWidth(), 4);
     }
 
-    if (lanes.empty() && dropHighlightY < 0)
+    if (lanes.empty())
     {
         g.setColour (colours::dimText);
         g.setFont (juce::Font (juce::FontOptions (15.0f)));
@@ -528,7 +513,7 @@ void ArrangeView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
         if (onScroll) onScroll (-d * barsVisible * 2.0);
         return;
     }
-    juce::Component::mouseWheelMove (e, w);
+    juce::Component::mouseWheelMove (e, w);   // vertical scroll in the viewport
 }
 
 void ArrangeView::mouseMove (const juce::MouseEvent& e)
@@ -908,8 +893,6 @@ void ArrangeView::mouseDoubleClick (const juce::MouseEvent& e)
 }
 
 //==============================================================================
-// Drag and drop
-//==============================================================================
 bool ArrangeView::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (auto& f : files)
@@ -938,54 +921,9 @@ bool ArrangeView::isInterestedInDragSource (const SourceDetails& d)
     return d.description.toString().startsWith ("nsk|");
 }
 
-// Where a browser item will go. Instruments always create a new track -
-// except on an empty instrument track, or with Ctrl held (= replace the instrument).
-int ArrangeView::dropTargetFor (const juce::String& description, int y, juce::String& label) const
-{
-    const auto kind = description.fromFirstOccurrenceOf ("|", false, false).upToFirstOccurrenceOf ("|", false, false);
-    const int li = laneIndexAt (y);
-    const int trackIndex = li >= 0 ? lanes[(size_t) li].trackIndex : -1;
-    auto* track = trackForIndex (trackIndex);
-    const bool ctrl = juce::ModifierKeys::currentModifiers.isCtrlDown() || juce::ModifierKeys::currentModifiers.isCommandDown();
-
-    if (kind == "inst")
-    {
-        const bool instTrack = track != nullptr && ! isAudioTrack (*track) && ! isMidiTrack (*track);
-        if (instTrack && (ctrl || fx::getInstrument (track->pluginList) == nullptr))
-        {
-            label = "Load instrument on " + track->getName();
-            return trackIndex;
-        }
-        label = "+ New instrument track   (hold Ctrl to replace the instrument on a track)";
-        return -1;
-    }
-
-    if (kind == "tmpl") { label = "New project from this template"; return -1; }
-
-    if (kind == "sample")
-    {
-        if (track != nullptr && isAudioTrack (*track)) { label = "Import to " + track->getName(); return trackIndex; }
-        label = "+ New audio track";
-        return -1;
-    }
-
-    if (kind == "mfx")
-    {
-        if (track != nullptr && ! isAudioTrack (*track)) { label = "Add MIDI FX to " + track->getName(); return trackIndex; }
-        label = "+ New instrument track with this MIDI FX";
-        return -1;
-    }
-
-    // audio effects
-    if (track != nullptr) { label = "Add effect to " + track->getName(); return trackIndex; }
-    label = "Add effect to the selected track";
-    return -2;
-}
-
 void ArrangeView::itemDragMove (const SourceDetails& d)
 {
     dropHighlightY = d.localPosition.y;
-    dropTrack = dropTargetFor (d.description.toString(), d.localPosition.y, dropLabel);
     repaint();
 }
 
@@ -998,14 +936,12 @@ void ArrangeView::itemDragExit (const SourceDetails&)
 void ArrangeView::itemDropped (const SourceDetails& d)
 {
     dropHighlightY = -1;
-    juce::String label;
-    const auto description = d.description.toString();
-    int trackIndex = dropTargetFor (description, d.localPosition.y, label);
-    if (trackIndex == -2) trackIndex = selectedTrack;
+    const int li = laneIndexAt (d.localPosition.y);
+    const int trackIndex = li >= 0 ? lanes[(size_t) li].trackIndex : -1;
     const double beat = std::floor (xToBeats ((float) d.localPosition.x));
 
     if (onBrowserDrop)
-        onBrowserDrop (description, trackIndex, beat);
+        onBrowserDrop (d.description.toString(), trackIndex, beat);
     repaint();
 }
 
@@ -1091,7 +1027,7 @@ void ArrangeView::showClipMenu (te::EditItemID id)
     else
     {
         m.addItem (1, "Open in piano roll");
-        m.addItem (2, "Open in drum editor");
+        m.addItem (2, "Open in step editor (drums)");
         m.addItem (11, "Quantize...");
     }
     m.addSeparator();
