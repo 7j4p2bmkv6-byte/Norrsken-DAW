@@ -74,12 +74,9 @@ namespace
 
     // Tracktion asks the plug-in for note names when it supports that (works with any engine version)
     template <typename P>
-    bool pluginNoteName (P& p, int note, juce::String& name)
+    bool pluginNoteName (P&, int, juce::String&)
     {
-        if constexpr (requires { p.hasNameForMidiNoteNumber (note, 1, name); })
-            return p.hasNameForMidiNoteNumber (note, 1, name);
-        else
-            return false;
+        return false;   // don't query the plug-in (some instruments go silent)
     }
 }
 
