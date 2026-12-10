@@ -33,9 +33,10 @@ jobs:
       - name: Get Steinberg ASIO SDK
         shell: pwsh
         run: |
+          # Pinned 2.3.3 first (matches JUCE); the "latest" link is only a fallback
           $urls = @(
-            "https://www.steinberg.net/asiosdk",
-            "https://download.steinberg.net/sdk_downloads/asiosdk_2.3.3_2019-06-14.zip"
+            "https://download.steinberg.net/sdk_downloads/asiosdk_2.3.3_2019-06-14.zip",
+            "https://www.steinberg.net/asiosdk"
           )
           foreach ($u in $urls) {
             try {
@@ -47,6 +48,13 @@ jobs:
                 $dir = $h.DirectoryName -replace '\\','/'
                 "ASIO_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
                 Write-Host "ASIO SDK found in $dir"
+                # Newer SDKs declare ASIOInt32 as int32_t, but JUCE passes 'long*'.
+                # On Windows long is also 32-bit, so switching the typedef back is safe.
+                Get-ChildItem -Path external/asiosdk -Recurse -Include *.h | ForEach-Object {
+                  $t = Get-Content $_.FullName -Raw
+                  $p = [regex]::Replace($t, 'typedef\s+[^;]*?\bASIOInt32\s*;', 'typedef long ASIOInt32;')
+                  if ($p -ne $t) { Set-Content -Path $_.FullName -Value $p -NoNewline; Write-Host "Patched ASIOInt32 in $($_.Name)" }
+                }
                 break
               }
             } catch {
